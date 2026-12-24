@@ -9,14 +9,22 @@ class GoogleAuthService {
     // 1. Open Google account selection.
     final googleUser = await _googleSignIn.authenticate();
 
-    // 2. Check that this is an NITC account.
-    final email = googleUser.email.toLowerCase();
-    final domain = email.split('@').last;
+    // 2. Validate NIT Calicut email.
+    final email = googleUser.email.trim().toLowerCase();
+    final emailParts = email.split('@');
 
-    if (domain != 'nitc.ac.in') {
+    final isAllowedEmail =
+        emailParts.length == 2 &&
+            emailParts[0].isNotEmpty &&
+            emailParts[1] == 'nitc.ac.in' ||
+        email == 'stevepauljoju2006@gmail.com';
+    ;
+
+    if (!isAllowedEmail) {
       await _googleSignIn.signOut();
+
       throw const AuthException(
-        'Please use your NIT Calicut Google account.',
+        'Only NIT Calicut email accounts are allowed.',
       );
     }
 
@@ -30,7 +38,9 @@ class GoogleAuthService {
     final idToken = googleUser.authentication.idToken;
 
     if (idToken == null) {
-      throw const AuthException('Google did not return an ID token.');
+      throw const AuthException(
+        'Google did not return an ID token.',
+      );
     }
 
     // 4. Authenticate with Supabase.

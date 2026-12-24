@@ -5,87 +5,89 @@ class ChatService {
 
   String get currentUserId {
     final user = _client.auth.currentUser;
-
     if (user == null) {
       throw Exception('You must be logged in to use chats.');
     }
-
     return user.id;
   }
 
-  // --------------------------------------------------
-  // FETCH ALL CONVERSATIONS FOR THE LOGGED-IN STUDENT
-  // --------------------------------------------------
-
+  // Fetch ALL accepted friends, including those with no conversations.
   Future<List<Map<String, dynamic>>> fetchConversations() async {
     final userId = currentUserId;
 
-    // Find conversations this student belongs to.
-    final participantResponse = await _client
+    // 1. Fetch accepted friendships.
+    final friendships = await _client
+        .from('friendships')
+        .select('user1_id, user2_id')
+        .or('user1_id.eq.$userId,user2_id.eq.$userId');
+
+    final friendIds = <String>{};
+
+    for (final friendship in friendships) {
+      final user1 = friendship['user1_id'] as String;
+      final user2 = friendship['user2_id'] as String;
+
+      friendIds.add(user1 == userId ? user2 : user1);
+    }
+
+    if (friendIds.isEmpty) return [];
+
+    // 2. Fetch every friend's profile.
+    final profiles = await _client
+        .from('profiles')
+        .select('id, username, full_name, avatar_url')
+        .inFilter('id', friendIds.toList());
+
+    // 3. Find existing conversations belonging to this user.
+    final myParticipations = await _client
         .from('conversation_participants')
         .select('conversation_id')
         .eq('user_id', userId);
 
-    final conversationIds = participantResponse
+    final conversationIds = myParticipations
         .map((row) => row['conversation_id'] as String)
-        .toList();
-
-    if (conversationIds.isEmpty) return [];
-
-    // Fetch conversation records.
-    final conversations = await _client
-        .from('conversations')
-        .select('id, created_at, updated_at')
-        .inFilter('id', conversationIds);
-
-    // Fetch participants in these conversations.
-    final participants = await _client
-        .from('conversation_participants')
-        .select('conversation_id, user_id')
-        .inFilter('conversation_id', conversationIds);
-
-    final otherUserIds = participants
-        .map((row) => row['user_id'] as String)
-        .where((id) => id != userId)
         .toSet()
         .toList();
 
-    if (otherUserIds.isEmpty) return [];
+    final conversationByFriend = <String, String>{};
 
-    // Fetch the other students' profiles.
-    final profiles = await _client
-        .from('profiles')
-        .select('id, username, full_name, avatar_url')
-        .inFilter('id', otherUserIds);
+    if (conversationIds.isNotEmpty) {
+      final participants = await _client
+          .from('conversation_participants')
+          .select('conversation_id, user_id')
+          .inFilter('conversation_id', conversationIds);
 
-    // Fetch messages belonging to these conversations.
-    final messages = await _client
-        .from('messages')
-        .select(
-          'id, conversation_id, sender_id, content, '
-          'created_at, is_read, seen_at',
-        )
-        .inFilter('conversation_id', conversationIds)
-        .order('created_at', ascending: false);
+      for (final participant in participants) {
+        final otherId = participant['user_id'] as String;
+        if (friendIds.contains(otherId)) {
+          conversationByFriend.putIfAbsent(
+            otherId,
+            () => participant['conversation_id'] as String,
+          );
+        }
+      }
+    }
 
+    // 4. Fetch messages only if conversations exist.
+    final messages = conversationIds.isEmpty
+        ? <Map<String, dynamic>>[]
+        : List<Map<String, dynamic>>.from(
+            await _client
+                .from('messages')
+                .select(
+                  'id, conversation_id, sender_id, content, '
+                  'created_at, is_read, seen_at',
+                )
+                .inFilter('conversation_id', conversationIds)
+                .order('created_at', ascending: false),
+          );
+
+    // 5. Build one chat entry for every accepted friend.
     final result = <Map<String, dynamic>>[];
 
-    for (final conversation in conversations) {
-      final conversationId = conversation['id'] as String;
-
-      // Find the other participant.
-      final otherParticipant = participants.firstWhere(
-        (p) => p['conversation_id'] == conversationId && p['user_id'] != userId,
-        orElse: () => <String, dynamic>{},
-      );
-
-      if (otherParticipant.isEmpty) continue;
-
-      final otherId = otherParticipant['user_id'] as String;
-
-      // Find their profile.
+    for (final friendId in friendIds) {
       final profile = profiles.firstWhere(
-        (p) => p['id'] == otherId,
+        (p) => p['id'] == friendId,
         orElse: () => <String, dynamic>{},
       );
 
@@ -93,18 +95,20 @@ class ChatService {
           (profile['full_name'] ?? profile['username'] ?? 'ROAM Student')
               .toString();
 
-      // Messages are ordered newest first.
-      final conversationMessages = messages
-          .where((m) => m['conversation_id'] == conversationId)
-          .toList();
+      final conversationId = conversationByFriend[friendId];
 
-      final latestMessage = conversationMessages.isEmpty
+      final friendMessages = conversationId == null
+          ? <Map<String, dynamic>>[]
+          : messages
+                .where((m) => m['conversation_id'] == conversationId)
+                .toList();
+
+      final latestMessage = friendMessages.isEmpty
           ? null
-          : conversationMessages.first;
+          : friendMessages.first;
 
-      // Count unread messages sent by the other student.
-      final unreadCount = conversationMessages.where((m) {
-        return m['sender_id'] != userId && m['is_read'] == false;
+      final unreadCount = friendMessages.where((m) {
+        return m['sender_id'] != userId && m['is_read'] != true;
       }).length;
 
       final initials = fullName
@@ -117,7 +121,7 @@ class ChatService {
 
       result.add({
         'conversationId': conversationId,
-        'otherUserId': otherId,
+        'otherUserId': friendId,
         'name': fullName,
         'username': profile['username'],
         'avatarUrl': profile['avatar_url'],
@@ -134,15 +138,15 @@ class ChatService {
       });
     }
 
-    // Sort conversations by latest message.
+    // Friends with recent messages appear first.
     result.sort((a, b) {
       final aTime = a['time'] == null
           ? DateTime.fromMillisecondsSinceEpoch(0)
-          : DateTime.parse(a['time'] as String);
+          : DateTime.parse(a['time'].toString());
 
       final bTime = b['time'] == null
           ? DateTime.fromMillisecondsSinceEpoch(0)
-          : DateTime.parse(b['time'] as String);
+          : DateTime.parse(b['time'].toString());
 
       return bTime.compareTo(aTime);
     });
@@ -150,10 +154,7 @@ class ChatService {
     return result;
   }
 
-  // --------------------------------------------------
-  // CREATE A PRIVATE CONVERSATION
-  // --------------------------------------------------
-
+  // Create or retrieve a private conversation.
   Future<String> createConversation(String otherUserId) async {
     final userId = currentUserId;
 
@@ -171,10 +172,6 @@ class ChatService {
     return response as String;
   }
 
-  // --------------------------------------------------
-  // FETCH MESSAGES
-  // --------------------------------------------------
-
   Future<List<Map<String, dynamic>>> fetchMessages(
     String conversationId,
   ) async {
@@ -190,16 +187,11 @@ class ChatService {
     return List<Map<String, dynamic>>.from(response);
   }
 
-  // --------------------------------------------------
-  // SEND A MESSAGE
-  // --------------------------------------------------
-
   Future<void> sendMessage({
     required String conversationId,
     required String content,
   }) async {
     final text = content.trim();
-
     if (text.isEmpty) return;
 
     await _client.from('messages').insert({
@@ -208,10 +200,6 @@ class ChatService {
       'content': text,
     });
   }
-
-  // --------------------------------------------------
-  // MARK INCOMING MESSAGES AS SEEN
-  // --------------------------------------------------
 
   Future<void> markMessagesAsSeen(String conversationId) async {
     await _client

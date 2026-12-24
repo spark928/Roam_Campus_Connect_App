@@ -1,303 +1,627 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:typed_data';
 
-class ProfileScreen extends StatelessWidget {
+import 'package:image/image.dart' as img;
+import 'package:material_ui/material_ui.dart';
+import 'package:roam_campus_connect/features/profile/screens/edit_profile_screen.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'dart:io';
+import 'package:image_picker/image_picker.dart';
+
+class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
-  static const Color background = Color(0xFFF7F7F4);
-  static const Color textDark = Color(0xFF20221F);
-  static const Color textMuted = Color(0xFF858780);
-  static const Color sage = Color(0xFFDCE9DD);
+  static const Color background = Color(0xFF090909);
+  static const Color cardColor = Color(0xFF171717);
+  static const Color textPrimary = Color(0xFFF5F5F5);
+  static const Color textMuted = Color(0xFF888888);
+  static const Color borderColor = Color(0xFF292929);
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  final SupabaseClient _supabase = Supabase.instance.client;
+
+  Map<String, dynamic>? _profile;
+  Map<String, dynamic>? _department;
+
+  bool _isLoading = true;
+  String? _error;
+
+  final ImagePicker _imagePicker = ImagePicker();
+  bool _uploadingAvatar = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  Future<void> _loadProfile() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      final user = _supabase.auth.currentUser;
+
+      if (user == null) {
+        throw Exception('No logged-in user found.');
+      }
+
+      final profile = await _supabase
+          .from('profiles')
+          .select()
+          .eq('id', user.id)
+          .single();
+
+      Map<String, dynamic>? department;
+
+      final departmentId = profile['department_id'];
+
+      if (departmentId != null) {
+        department = await _supabase
+            .from('departments')
+            .select('name, code')
+            .eq('id', departmentId)
+            .maybeSingle();
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _profile = profile;
+        _department = department;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _changeProfilePicture() async {
+    try {
+      final user = _supabase.auth.currentUser;
+
+      if (user == null) return;
+
+      final XFile? pickedImage = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 75,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+
+      if (pickedImage == null) return;
+
+      setState(() => _uploadingAvatar = true);
+
+      final file = await _compressProfileImage(pickedImage);
+      final extension = 'jpg';
+
+      final filePath =
+          '${user.id}/avatar_${DateTime.now().millisecondsSinceEpoch}.$extension';
+
+      await _supabase.storage
+          .from('profile-pictures')
+          .upload(
+            filePath,
+            file,
+            fileOptions: FileOptions(
+              contentType: 'image/jpeg',
+              upsert: false,
+            ),
+          );
+
+      final imageUrl = _supabase.storage
+          .from('profile-pictures')
+          .getPublicUrl(filePath);
+
+      await _supabase
+          .from('profiles')
+          .update({
+            'avatar_url': imageUrl,
+          })
+          .eq('id', user.id);
+
+      if (!mounted) return;
+
+      await _loadProfile();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile picture updated!'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Upload failed: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _uploadingAvatar = false);
+      }
+    }
+  }
+
+  String _value(dynamic value, {String fallback = 'Not added yet'}) {
+    if (value == null || value.toString().trim().isEmpty) {
+      return fallback;
+    }
+    return value.toString();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: background,
+      backgroundColor: ProfileScreen.background,
       body: SafeArea(
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(22, 18, 22, 110),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Top bar
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'My Profile',
-                    style: TextStyle(
-                      fontSize: 27,
-                      fontWeight: FontWeight.w700,
-                      color: textDark,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () {},
-                    icon: const Icon(Icons.settings_outlined),
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: textDark,
-                    ),
-                  ),
-                ],
+        child: _isLoading
+            ? const Center(
+                child: CircularProgressIndicator(
+                  color: ProfileScreen.textPrimary,
+                ),
+              )
+            : _error != null
+            ? _buildError()
+            : _buildProfile(),
+      ),
+    );
+  }
+
+  Widget _buildError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.error_outline,
+              size: 42,
+              color: ProfileScreen.textMuted,
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Could not load your profile',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: ProfileScreen.textPrimary,
               ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: ProfileScreen.textMuted,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: _loadProfile,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: ProfileScreen.textPrimary,
+                side: const BorderSide(
+                  color: ProfileScreen.borderColor,
+                ),
+              ),
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-              const SizedBox(height: 28),
+  Future<File> _compressProfileImage(XFile image) async {
+    final bytes = await image.readAsBytes();
 
-              // Profile identity
-              Center(
-                child: Column(
-                  children: [
-                    Stack(
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) {
+      throw Exception('Could not read selected image.');
+    }
+
+    final oriented = img.bakeOrientation(decoded);
+
+    const targetSize = 50 * 1024;
+    const dimensions = [800, 700, 600, 500, 400, 300, 200];
+    const qualities = [85, 75, 65, 55, 45, 35, 25];
+
+    Uint8List? bestResult;
+
+    for (final dimension in dimensions) {
+      final resized = img.copyResize(
+        oriented,
+        width: oriented.width >= oriented.height
+            ? (oriented.width > dimension ? dimension : oriented.width)
+            : null,
+        height: oriented.height > oriented.width
+            ? (oriented.height > dimension ? dimension : oriented.height)
+            : null,
+      );
+
+      for (final quality in qualities) {
+        final compressed = Uint8List.fromList(
+          img.encodeJpg(resized, quality: quality),
+        );
+
+        bestResult = compressed;
+
+        if (compressed.length <= targetSize) {
+          final tempFile = File(
+            '${Directory.systemTemp.path}/profile_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          );
+
+          await tempFile.writeAsBytes(compressed);
+          return tempFile;
+        }
+      }
+    }
+
+    if (bestResult == null || bestResult.length > targetSize) {
+      throw Exception(
+        'Could not compress image below 50 KB. Try another image.',
+      );
+    }
+
+    final tempFile = File(
+      '${Directory.systemTemp.path}/profile_${DateTime.now().millisecondsSinceEpoch}.jpg',
+    );
+
+    await tempFile.writeAsBytes(bestResult);
+    return tempFile;
+  }
+
+  Widget _buildProfile() {
+    final profile = _profile!;
+
+    final fullName = _value(
+      profile['full_name'],
+      fallback: 'Your name',
+    );
+
+    final username = _value(
+      profile['username'],
+      fallback: 'username',
+    );
+
+    final bio = _value(
+      profile['bio'],
+      fallback: 'Add a little introduction about yourself.',
+    );
+
+    final departmentName = _value(_department?['name']);
+    final departmentCode = _department?['code'];
+
+    final batchYear = profile['batch_year']?.toString();
+    final avatarUrl = profile['avatar_url']?.toString();
+
+    final interests = profile['interests'] is List
+        ? List<String>.from(profile['interests'])
+        : <String>[];
+
+    return RefreshIndicator(
+      onRefresh: _loadProfile,
+      color: ProfileScreen.textPrimary,
+      backgroundColor: ProfileScreen.cardColor,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(22, 18, 22, 125),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Page heading
+            const Text(
+              'My Profile',
+              style: TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w800,
+                color: ProfileScreen.textPrimary,
+                letterSpacing: -0.8,
+              ),
+            ),
+
+            const SizedBox(height: 5),
+
+            const Text(
+              'YOUR CAMPUS IDENTITY',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 2,
+                color: ProfileScreen.textMuted,
+              ),
+            ),
+
+            const SizedBox(height: 38),
+
+            // Profile identity
+            Center(
+              child: Column(
+                children: [
+                  GestureDetector(
+                    onTap: _uploadingAvatar ? null : _changeProfilePicture,
+                    child: Stack(
                       children: [
                         Container(
-                          width: 112,
-                          height: 112,
+                          width: 124,
+                          height: 124,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: sage,
+                            color: ProfileScreen.cardColor,
                             border: Border.all(
-                              color: Colors.white,
-                              width: 5,
+                              color: ProfileScreen.borderColor,
+                              width: 2,
                             ),
                           ),
-                          child: const Icon(
-                            Icons.person,
-                            size: 65,
-                            color: Color(0xFF647A66),
-                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: avatarUrl != null && avatarUrl.isNotEmpty
+                              ? Image.network(
+                                  avatarUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => const Icon(
+                                    Icons.person_outline,
+                                    size: 65,
+                                    color: ProfileScreen.textMuted,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.person_outline,
+                                  size: 65,
+                                  color: ProfileScreen.textMuted,
+                                ),
                         ),
                         Positioned(
-                          bottom: 3,
-                          right: 3,
+                          bottom: 0,
+                          right: 0,
                           child: Container(
-                            padding: const EdgeInsets.all(7),
-                            decoration: const BoxDecoration(
-                              color: textDark,
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: ProfileScreen.textPrimary,
                               shape: BoxShape.circle,
+                              border: Border.all(
+                                color: ProfileScreen.background,
+                                width: 3,
+                              ),
                             ),
-                            child: const Icon(
-                              Icons.edit,
-                              color: Colors.white,
-                              size: 15,
-                            ),
+                            child: _uploadingAvatar
+                                ? const Padding(
+                                    padding: EdgeInsets.all(9),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: ProfileScreen.background,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.camera_alt_outlined,
+                                    size: 17,
+                                    color: ProfileScreen.background,
+                                  ),
                           ),
                         ),
                       ],
                     ),
+                  ),
 
-                    const SizedBox(height: 15),
+                  const SizedBox(height: 20),
 
-                    const Text(
-                      'Steve Paul Joju',
-                      style: TextStyle(
-                        fontSize: 23,
-                        fontWeight: FontWeight.w700,
-                        color: textDark,
+                  Text(
+                    fullName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w800,
+                      color: ProfileScreen.textPrimary,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+
+                  const SizedBox(height: 6),
+
+                  Text(
+                    '@$username',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: ProfileScreen.textMuted,
+                    ),
+                  ),
+
+                  const SizedBox(height: 9),
+
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ProfileScreen.cardColor,
+                      borderRadius: BorderRadius.circular(30),
+                      border: Border.all(
+                        color: ProfileScreen.borderColor,
                       ),
                     ),
-
-                    const SizedBox(height: 4),
-
-                    const Text(
-                      '@stevepaul · NIT Calicut',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: textMuted,
+                    child: Text(
+                      departmentCode == null
+                          ? departmentName
+                          : '$departmentName · $departmentCode',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: ProfileScreen.textMuted,
                       ),
                     ),
+                  ),
 
-                    const SizedBox(height: 16),
+                  const SizedBox(height: 17),
 
-                    const Text(
-                      'Exploring campus, one day at a time 🌿',
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                    ),
+                    child: Text(
+                      bio,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 14,
-                        color: textDark,
+                        height: 1.6,
+                        color: Color(0xFFBBBBBB),
                       ),
                     ),
+                  ),
 
-                    const SizedBox(height: 18),
+                  const SizedBox(height: 22),
 
-                    OutlinedButton(
-                      onPressed: () {},
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: textDark,
-                        side: const BorderSide(color: Color(0xFFDADCD5)),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 28,
-                          vertical: 12,
+                  OutlinedButton(
+                    onPressed: () async {
+                      final updated = await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const EditProfileScreen(),
                         ),
-                        shape: const StadiumBorder(),
+                      );
+
+                      if (updated == true) {
+                        _loadProfile();
+                      }
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: ProfileScreen.textPrimary,
+                      side: const BorderSide(
+                        color: Color(0xFF555555),
                       ),
-                      child: const Text('Edit Profile'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 32,
+                        vertical: 13,
+                      ),
+                      shape: const StadiumBorder(),
                     ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 30),
-
-              // Activity statistics
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _StatItem(number: '12', label: 'Friends'),
-                    _StatItem(number: '08', label: 'Posts'),
-                    _StatItem(number: '05', label: 'Events'),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 30),
-
-              // About section
-              const Text(
-                'A little about me',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: textDark,
-                ),
-              ),
-
-              const SizedBox(height: 14),
-
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: const Column(
-                  children: [
-                    _InfoRow(
-                      icon: Icons.school_outlined,
-                      title: 'Course',
-                      value: 'B.Tech · Computer Science',
+                    child: const Text(
+                      'Edit Profile',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
                     ),
-                    SizedBox(height: 18),
-                    _InfoRow(
-                      icon: Icons.calendar_today_outlined,
-                      title: 'Year',
-                      value: '2nd Year',
-                    ),
-                    SizedBox(height: 18),
-                    _InfoRow(
-                      icon: Icons.location_on_outlined,
-                      title: 'Campus',
-                      value: 'NIT Calicut',
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 30),
-
-              // Interests
-              const Text(
-                'Interests',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: textDark,
-                ),
-              ),
-
-              const SizedBox(height: 14),
-
-              Wrap(
-                spacing: 9,
-                runSpacing: 9,
-                children: [
-                  _InterestChip(label: '⚽ Football'),
-                  _InterestChip(label: '💻 Technology'),
-                  _InterestChip(label: '🎮 Gaming'),
-                  _InterestChip(label: '🎵 Music'),
+                  ),
                 ],
               ),
+            ),
 
-              const SizedBox(height: 32),
+            const SizedBox(height: 42),
 
-              // Profile menu
-              const Text(
-                'Your space',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: textDark,
+            // About section
+            const _SectionTitle(title: 'About me'),
+
+            const SizedBox(height: 16),
+
+            Container(
+              padding: const EdgeInsets.all(19),
+              decoration: BoxDecoration(
+                color: ProfileScreen.cardColor,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: ProfileScreen.borderColor,
                 ),
               ),
+              child: Column(
+                children: [
+                  _InfoRow(
+                    icon: Icons.school_outlined,
+                    title: 'Department',
+                    value: departmentName,
+                  ),
 
-              const SizedBox(height: 12),
+                  const SizedBox(height: 22),
 
-              _MenuTile(
-                icon: Icons.grid_view_rounded,
-                title: 'My Posts',
-                subtitle: 'Your campus moments',
-                onTap: () {},
+                  _InfoRow(
+                    icon: Icons.calendar_today_outlined,
+                    title: 'Batch year',
+                    value: _value(batchYear),
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  const _InfoRow(
+                    icon: Icons.location_on_outlined,
+                    title: 'Campus',
+                    value: 'NIT Calicut',
+                  ),
+                ],
               ),
-              _MenuTile(
-                icon: Icons.bookmark_outline_rounded,
-                title: 'Saved Places',
-                subtitle: 'Places you want to explore',
-                onTap: () {},
+            ),
+
+            const SizedBox(height: 34),
+
+            // Interests section
+            const _SectionTitle(title: 'Interests'),
+
+            const SizedBox(height: 16),
+
+            if (interests.isEmpty)
+              const Text(
+                'No interests added yet.',
+                style: TextStyle(
+                  color: ProfileScreen.textMuted,
+                  fontSize: 13,
+                ),
+              )
+            else
+              Wrap(
+                spacing: 9,
+                runSpacing: 10,
+                children: interests
+                    .map(
+                      (interest) => _InterestChip(
+                        label: interest,
+                      ),
+                    )
+                    .toList(),
               ),
-              _MenuTile(
-                icon: Icons.people_outline_rounded,
-                title: 'My Friends',
-                subtitle: 'People in your circle',
-                onTap: () {},
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _StatItem extends StatelessWidget {
-  final String number;
-  final String label;
+// Section heading
+class _SectionTitle extends StatelessWidget {
+  final String title;
 
-  const _StatItem({
-    required this.number,
-    required this.label,
-  });
+  const _SectionTitle({required this.title});
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(
-          number,
-          style: const TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.w700,
-            color: ProfileScreen.textDark,
-          ),
-        ),
-        const SizedBox(height: 5),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 12,
-            color: ProfileScreen.textMuted,
-          ),
-        ),
-      ],
+    return Text(
+      title,
+      style: const TextStyle(
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+        color: ProfileScreen.textPrimary,
+        letterSpacing: -0.3,
+      ),
     );
   }
 }
 
+// Information row
 class _InfoRow extends StatelessWidget {
   final IconData icon;
   final String title;
@@ -313,8 +637,22 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, color: ProfileScreen.textMuted, size: 21),
-        const SizedBox(width: 13),
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: const Color(0xFF222222),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            icon,
+            color: ProfileScreen.textPrimary,
+            size: 19,
+          ),
+        ),
+
+        const SizedBox(width: 14),
+
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -322,17 +660,19 @@ class _InfoRow extends StatelessWidget {
               Text(
                 title,
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 11,
                   color: ProfileScreen.textMuted,
                 ),
               ),
-              const SizedBox(height: 3),
+
+              const SizedBox(height: 4),
+
               Text(
                 value,
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: ProfileScreen.textDark,
+                  color: ProfileScreen.textPrimary,
                 ),
               ),
             ],
@@ -343,6 +683,7 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
+// Interest chip
 class _InterestChip extends StatelessWidget {
   final String label;
 
@@ -351,68 +692,25 @@ class _InterestChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: 11,
+      ),
       decoration: BoxDecoration(
-        color: const Color(0xFFE9EFE8),
+        color: ProfileScreen.cardColor,
         borderRadius: BorderRadius.circular(30),
+        border: Border.all(
+          color: ProfileScreen.borderColor,
+        ),
       ),
       child: Text(
         label,
         style: const TextStyle(
-          fontSize: 13,
-          color: ProfileScreen.textDark,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    );
-  }
-}
-
-class _MenuTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _MenuTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(vertical: 5),
-      leading: Container(
-        width: 43,
-        height: 43,
-        decoration: BoxDecoration(
-          color: const Color(0xFFE9EFE8),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Icon(icon, color: ProfileScreen.textDark),
-      ),
-      title: Text(
-        title,
-        style: const TextStyle(
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: const TextStyle(
-          color: ProfileScreen.textMuted,
           fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: ProfileScreen.textPrimary,
         ),
       ),
-      trailing: const Icon(
-        Icons.chevron_right_rounded,
-        color: ProfileScreen.textMuted,
-      ),
-      onTap: onTap,
     );
   }
 }

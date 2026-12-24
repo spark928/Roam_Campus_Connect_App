@@ -176,7 +176,7 @@ class _RoamNavigationBarState extends State<RoamNavigationBar>
                   clipBehavior: Clip.none,
                   alignment: Alignment.center,
                   children: [
-                    // MAIN SMOKED GLASS BACKGROUND
+                    // DARK FROSTED GLASS BACKGROUND
                     Positioned(
                       left: 0,
                       right: 0,
@@ -186,40 +186,24 @@ class _RoamNavigationBarState extends State<RoamNavigationBar>
                         borderRadius: BorderRadius.circular(40),
                         child: BackdropFilter(
                           filter: ImageFilter.blur(
-                            sigmaX: 26,
-                            sigmaY: 26,
+                            sigmaX: 30,
+                            sigmaY: 30,
                           ),
                           child: Container(
                             decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  const Color(
-                                    0xFF343A42,
-                                  ).withValues(alpha: 0.48),
-                                  const Color(
-                                    0xFF171B20,
-                                  ).withValues(alpha: 0.38),
-                                  const Color(
-                                    0xFF292E35,
-                                  ).withValues(alpha: 0.44),
-                                ],
-                              ),
+                              color: const Color(
+                                0xFF101010,
+                              ).withValues(alpha: 0.48),
                               borderRadius: BorderRadius.circular(40),
                               border: Border.all(
-                                color: Colors.white.withValues(
-                                  alpha: 0.19,
-                                ),
-                                width: 1.1,
+                                color: Colors.white.withValues(alpha: 0.16),
+                                width: 1,
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withValues(
-                                    alpha: 0.32,
-                                  ),
-                                  blurRadius: 28,
-                                  offset: const Offset(0, 9),
+                                  color: Colors.black.withValues(alpha: 0.20),
+                                  blurRadius: 25,
+                                  offset: const Offset(0, 8),
                                 ),
                               ],
                             ),
@@ -228,7 +212,7 @@ class _RoamNavigationBarState extends State<RoamNavigationBar>
                       ),
                     ),
 
-                    // MOVING LIQUID GLASS BUBBLE
+                    // MOVING ACTIVE GLASS BUBBLE
                     Positioned(
                       left: (position * tabWidth) - 4,
                       top: 0,
@@ -242,36 +226,16 @@ class _RoamNavigationBarState extends State<RoamNavigationBar>
                             vertical: 1,
                           ),
                           decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                const Color(0xFF747E88).withValues(alpha: 0.35),
-                                const Color(0xFF454D56).withValues(alpha: 0.29),
-                                const Color(0xFF252B32).withValues(alpha: 0.40),
-                              ],
-                            ),
+                            color: Colors.white.withValues(alpha: 0.13),
                             borderRadius: BorderRadius.circular(40),
                             border: Border.all(
-                              color: Colors.white.withValues(
-                                alpha: 0.25,
-                              ),
-                              width: 1.2,
+                              color: Colors.white.withValues(alpha: 0.22),
+                              width: 1,
                             ),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withValues(
-                                  alpha: 0.18,
-                                ),
-                                blurRadius: 14,
-                                offset: const Offset(0, 5),
-                              ),
-                              BoxShadow(
-                                color: Colors.white.withValues(
-                                  alpha: 0.06,
-                                ),
-                                blurRadius: 5,
-                                offset: const Offset(0, 1),
+                                color: Colors.white.withValues(alpha: 0.04),
+                                blurRadius: 10,
                               ),
                             ],
                           ),
@@ -292,14 +256,13 @@ class _RoamNavigationBarState extends State<RoamNavigationBar>
                             final destination =
                                 RoamNavigationBar.destinations[index];
 
-                            // Smoothly react to the moving bubble.
                             final distance = (position - index).abs();
 
                             final double t = (1.0 - distance).clamp(0.0, 1.0);
 
                             final iconColor = Color.lerp(
-                              const Color(0xFFADB4BC),
-                              const Color(0xFFFFFFFF),
+                              const Color(0xFFAAAAAA),
+                              Colors.white,
                               t,
                             )!;
 

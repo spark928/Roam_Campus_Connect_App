@@ -21,10 +21,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   late final TextEditingController _bioController;
 
   int _currentPage = 0;
+
   String? _departmentId;
+  String? _gender;
   int? _batchYear;
 
   List<Map<String, dynamic>> _departments = [];
+
   final Set<String> _selectedInterests = {};
 
   bool _loadingDepartments = true;
@@ -86,7 +89,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
     final googleName = metadata['full_name'] ?? metadata['name'] ?? '';
 
-    _nameController = TextEditingController(text: googleName.toString());
+    _nameController = TextEditingController(
+      text: googleName.toString(),
+    );
 
     final suggestedUsername = googleName
         .toString()
@@ -114,6 +119,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
+  // FETCH DEPARTMENTS
+
   Future<void> _fetchDepartments() async {
     try {
       final response = await _supabase
@@ -134,8 +141,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _loadingDepartments = false;
         _error = 'Could not load departments. Please try again.';
       });
+
+      debugPrint('Department loading error: $e');
     }
   }
+
+  // PAGE NAVIGATION
 
   void _nextPage() {
     if (_currentPage == 2) {
@@ -151,6 +162,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       _completeOnboarding();
     }
   }
+
+  // SAVE PROFILE
 
   Future<void> _completeOnboarding() async {
     if (_saving) return;
@@ -170,21 +183,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     });
 
     try {
-      await _supabase
-          .from('profiles')
-          .update({
-            'full_name': _nameController.text.trim(),
-            'username': _usernameController.text.trim(),
-            'department_id': _departmentId,
-            'batch_year': _batchYear,
-            'bio': _bioController.text.trim().isEmpty
-                ? null
-                : _bioController.text.trim(),
-            'avatar_url': _avatarUrl.isEmpty ? null : _avatarUrl,
-            'interests': _selectedInterests.toList(),
-            'onboarding_completed': true,
-          })
-          .eq('id', _user.id);
+      final userId = _user.id;
+
+      await _supabase.from('profiles').upsert({
+        'id': userId,
+        'full_name': _nameController.text.trim(),
+        'username': _usernameController.text.trim(),
+        'gender': _gender,
+        'department_id': _departmentId,
+        'batch_year': _batchYear,
+        'bio': _bioController.text.trim().isEmpty
+            ? null
+            : _bioController.text.trim(),
+        'avatar_url': _avatarUrl.isEmpty ? null : _avatarUrl,
+        'interests': _selectedInterests.toList(),
+        'onboarding_completed': true,
+      });
 
       if (!mounted) return;
 
@@ -195,9 +209,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         (route) => false,
       );
     } catch (e) {
-      if (!mounted) return;
+      debugPrint('Profile save error: $e');
 
-      debugPrint('The error is : $e');
+      if (!mounted) return;
 
       setState(() {
         _error = 'Could not save your profile. Please try again.';
@@ -205,6 +219,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       });
     }
   }
+
+  // MAIN BUILD
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +232,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Top navigation
+            // TOP NAVIGATION
+
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: 12,
@@ -265,7 +282,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ),
 
-            // Pages
+            // PAGES
             Expanded(
               child: PageView(
                 controller: _pageController,
@@ -284,7 +301,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ),
 
-            // Bottom controls
+            // BOTTOM CONTROLS
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
               child: Row(
@@ -364,7 +381,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               color: color,
             ),
           ),
+
           const SizedBox(height: 45),
+
           Text(
             page['title'] as String,
             textAlign: TextAlign.center,
@@ -374,7 +393,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               color: Color(0xFF29352F),
             ),
           ),
+
           const SizedBox(height: 16),
+
           Text(
             page['subtitle'] as String,
             textAlign: TextAlign.center,
@@ -407,7 +428,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 color: Color(0xFF29352F),
               ),
             ),
+
             const SizedBox(height: 8),
+
             Text(
               'Set up your campus identity.',
               style: TextStyle(
@@ -418,7 +441,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 28),
 
-            // Google profile picture
+            // GOOGLE PROFILE PICTURE
             Center(
               child: CircleAvatar(
                 radius: 43,
@@ -438,7 +461,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 22),
 
+            // EMAIL
             _fieldLabel('Email'),
+
             TextFormField(
               initialValue: _email,
               readOnly: true,
@@ -450,7 +475,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 18),
 
+            // FULL NAME
             _fieldLabel('Full name'),
+
             TextFormField(
               controller: _nameController,
               textCapitalization: TextCapitalization.words,
@@ -468,7 +495,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 18),
 
+            // USERNAME
             _fieldLabel('Username'),
+
             TextFormField(
               controller: _usernameController,
               decoration: _decoration(
@@ -479,8 +508,53 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 if (value == null || value.trim().length < 3) {
                   return 'Username must have at least 3 characters';
                 }
+
                 if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(value.trim())) {
                   return 'Use only letters, numbers and underscores';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 18),
+
+            // GENDER
+            _fieldLabel('Gender'),
+
+            DropdownButtonFormField<String>(
+              value: _gender,
+              isExpanded: true,
+              decoration: _decoration(
+                'Select your gender',
+                Icons.person_outline_rounded,
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'male',
+                  child: Text('Male'),
+                ),
+                DropdownMenuItem(
+                  value: 'female',
+                  child: Text('Female'),
+                ),
+                DropdownMenuItem(
+                  value: 'other',
+                  child: Text('Other'),
+                ),
+                DropdownMenuItem(
+                  value: 'prefer_not_to_say',
+                  child: Text('Prefer not to say'),
+                ),
+              ],
+              onChanged: (value) {
+                setState(() {
+                  _gender = value;
+                });
+              },
+              validator: (value) {
+                if (value == null) {
+                  return 'Please select your gender';
                 }
                 return null;
               },
@@ -488,7 +562,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 18),
 
+            // DEPARTMENT
             _fieldLabel('Department'),
+
             DropdownButtonFormField<String>(
               value: _departmentId,
               isExpanded: true,
@@ -508,10 +584,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               onChanged: _loadingDepartments
                   ? null
                   : (value) {
-                      setState(() => _departmentId = value);
+                      setState(() {
+                        _departmentId = value;
+                      });
                     },
-              validator: (value) =>
-                  value == null ? 'Please select your department' : null,
+              validator: (value) {
+                return value == null ? 'Please select your department' : null;
+              },
             ),
 
             if (_loadingDepartments)
@@ -522,7 +601,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
             const SizedBox(height: 18),
 
+            // ADMISSION YEAR
             _fieldLabel('Admission year'),
+
             DropdownButtonFormField<int>(
               value: _batchYear,
               decoration: _decoration(
@@ -531,21 +612,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
               items: List.generate(7, (index) {
                 final year = DateTime.now().year - index;
-                return DropdownMenuItem(
+
+                return DropdownMenuItem<int>(
                   value: year,
                   child: Text(year.toString()),
                 );
               }),
               onChanged: (value) {
-                setState(() => _batchYear = value);
+                setState(() {
+                  _batchYear = value;
+                });
               },
-              validator: (value) =>
-                  value == null ? 'Please select your batch' : null,
+              validator: (value) {
+                return value == null ? 'Please select your batch' : null;
+              },
             ),
 
             const SizedBox(height: 18),
 
+            // BIO
             _fieldLabel('About you (optional)'),
+
             TextFormField(
               controller: _bioController,
               maxLines: 3,
@@ -560,7 +647,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               const SizedBox(height: 12),
               Text(
                 _error!,
-                style: const TextStyle(color: Colors.red),
+                style: const TextStyle(
+                  color: Colors.red,
+                ),
               ),
             ],
           ],
@@ -585,7 +674,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               color: Color(0xFF29352F),
             ),
           ),
+
           const SizedBox(height: 10),
+
           Text(
             'Choose the things you enjoy. This helps you find people with similar interests.',
             style: TextStyle(
@@ -649,7 +740,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             const SizedBox(height: 12),
             Text(
               _error!,
-              style: const TextStyle(color: Colors.red),
+              style: const TextStyle(
+                color: Colors.red,
+              ),
             ),
           ],
         ],
@@ -676,7 +769,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   InputDecoration _decoration(String hint, IconData icon) {
     return InputDecoration(
       hintText: hint,
-      prefixIcon: Icon(icon, color: const Color(0xFF668575)),
+      prefixIcon: Icon(
+        icon,
+        color: const Color(0xFF668575),
+      ),
       filled: true,
       fillColor: Colors.white,
       contentPadding: const EdgeInsets.symmetric(
@@ -685,11 +781,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(15),
-        borderSide: BorderSide(color: Colors.grey.shade200),
+        borderSide: BorderSide(
+          color: Colors.grey.shade200,
+        ),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(15),
-        borderSide: BorderSide(color: Colors.grey.shade300),
+        borderSide: BorderSide(
+          color: Colors.grey.shade300,
+        ),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(15),

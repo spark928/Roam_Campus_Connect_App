@@ -1,13 +1,20 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:lottie/lottie.dart';
+import 'package:roam_campus_connect/features/widgets/notification_bell.dart';
+import 'package:vmap/vmap.dart';
+
 import 'package:roam_campus_connect/features/activities/models/activity.dart';
 import 'package:roam_campus_connect/features/activities/services/activity_service.dart';
+import 'package:roam_campus_connect/features/activities/widgets/activity_details_screen.dart';
 import 'package:roam_campus_connect/features/campus_map/data/department_locations.dart';
+import 'package:roam_campus_connect/features/campus_map/services/nearby_people_service.dart';
 import 'package:roam_campus_connect/features/campus_map/widgets/activity_pilll_menu.dart';
-import 'package:vmap/vmap.dart';
-import 'package:roam_campus_connect/features/campus_map/models/waypoint.dart';
-import 'package:roam_campus_connect/features/campus_map/services/route_service.dart';
-import 'package:lottie/lottie.dart';
 
 class Map3DTestScreen extends StatefulWidget {
   const Map3DTestScreen({
@@ -23,45 +30,16 @@ class Map3DTestScreen extends StatefulWidget {
 
 class _Map3DTestScreenState extends State<Map3DTestScreen> {
   late final VmapController controller;
-
-  static const double north = 11.343;
-  static const double south = 11.300;
-  static const double east = 75.956;
-  static const double west = 75.915;
-
-  List<LatLng> routePoints = [];
-  bool isLoadingRoute = false;
-  bool isJourneyPanelOpen = false;
-
-  List<Activity> activities = [];
-  bool isLoadingActivities = true;
-
   late final ValueNotifier<double> mapZoom;
 
-  final GlobalKey _activityFabKey = GlobalKey();
+  late final TextEditingController titleController;
+  late final TextEditingController descriptionController;
+  late final TextEditingController participantsController;
 
-  static final VmapPalette roamPalette = VmapPalette.light.copyWith(
-    background: const Color(0xFFF3F0E5),
-    residential: const Color(0xFFF4E8D8),
-    commercial: const Color(0xFFF5DDC9),
-    school: const Color(0xFFE7EEDC),
-    grass: const Color(0xFFCBE6B5),
-    park: const Color(0xFFA9D99C),
-    wood: const Color(0xFF8BC58A),
-    pitch: const Color(0xFF91D49A),
-    water: const Color.fromARGB(255, 82, 170, 192),
-    building: const Color(0xFFF0C9A5),
-    road: const Color(0xFFFFF8E9),
-    roadMajor: const Color(0xFFF9E8CB),
-    pedestrian: const Color(0xFFEED8B9),
-    path: const Color(0xFFE7C99F),
-    labelPrimary: const Color(0xFF39483B),
-    labelSecondary: const Color(0xFF687765),
-    labelRoad: const Color(0xFF827765),
-    halo: const Color(0xFFF9F6EC),
-  );
+  List<Activity> activities = [];
 
-  final List<Waypoint> waypoints = [];
+  LatLng? currentLocation;
+  bool isLocating = false;
 
   @override
   void initState() {
@@ -77,8 +55,54 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
 
     mapZoom = ValueNotifier<double>(16);
 
+    titleController = TextEditingController();
+    descriptionController = TextEditingController();
+    participantsController = TextEditingController();
+
     _loadActivities();
+
+    // Load the current GPS location and start sharing it.
+    _initializeLocation();
   }
+
+  // --------------------------------------------------
+  // INITIALIZE LOCATION AND NEARBY TRACKING
+  // --------------------------------------------------
+
+  Future<void> _initializeLocation() async {
+    // First load the GPS position for the map's blue marker.
+    await _loadCurrentLocation();
+
+    if (!mounted) return;
+
+    // Start continuous GPS uploads to Supabase.
+    final started = await NearbyPeopleService.startForegroundTracking();
+
+    if (!mounted) {
+      if (started) {
+        await NearbyPeopleService.stopForegroundTracking();
+      }
+      return;
+    }
+
+    if (started) {
+      debugPrint('NEARBY LOCATION TRACKING STARTED');
+    } else {
+      debugPrint('NEARBY LOCATION TRACKING FAILED');
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not start location sharing. Check GPS permissions.',
+          ),
+        ),
+      );
+    }
+  }
+
+  // --------------------------------------------------
+  // LOAD ACTIVITIES
+  // --------------------------------------------------
 
   Future<void> _loadActivities() async {
     try {
@@ -88,427 +112,951 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
 
       setState(() {
         activities = fetchedActivities;
-        isLoadingActivities = false;
       });
+
+      debugPrint('Loaded ${activities.length} activities');
     } catch (e) {
       debugPrint('ACTIVITY LOAD ERROR: $e');
+    }
+  }
+
+  // --------------------------------------------------
+  // CURRENT LOCATION
+  // --------------------------------------------------
+
+  Future<LatLng?> _loadCurrentLocation() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+
+      if (!serviceEnabled) {
+        debugPrint('Location services are disabled.');
+        return null;
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        debugPrint('Location permission not granted.');
+        return null;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+
+      final location = LatLng(
+        position.latitude,
+        position.longitude,
+      );
+
+      if (!mounted) return null;
+
+      setState(() {
+        currentLocation = location;
+      });
+
+      debugPrint(
+        'CURRENT LOCATION: '
+        '${position.latitude}, ${position.longitude}',
+      );
+
+      return location;
+    } catch (e) {
+      debugPrint('LOCATION ERROR: $e');
+      return null;
+    }
+  }
+
+  // --------------------------------------------------
+  // RECENTER MAP
+  // --------------------------------------------------
+
+  Future<void> _goToCurrentLocation() async {
+    if (isLocating) return;
+
+    setState(() {
+      isLocating = true;
+    });
+
+    try {
+      final location = await _loadCurrentLocation();
 
       if (!mounted) return;
 
-      setState(() {
-        isLoadingActivities = false;
-      });
+      if (location == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not get your location. Check GPS and permissions.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      await controller.easeTo(
+        controller.camera.copyWith(
+          center: location,
+          zoom: 17,
+        ),
+        duration: const Duration(milliseconds: 900),
+      );
+    } catch (e) {
+      debugPrint('MAP RECENTER ERROR: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLocating = false;
+        });
+      }
     }
   }
+
+  // --------------------------------------------------
+  // DISPOSE
+  // --------------------------------------------------
 
   @override
   void dispose() {
+    // Stop the GPS subscription and disable sharing.
+    unawaited(
+      NearbyPeopleService.stopForegroundTracking(),
+    );
+
     mapZoom.dispose();
+    titleController.dispose();
+    descriptionController.dispose();
+    participantsController.dispose();
+
     super.dispose();
   }
 
-  Future<void> showActivityTypeMenu() async {
-    final renderBox =
-        _activityFabKey.currentContext!.findRenderObject() as RenderBox;
+  // --------------------------------------------------
+  // LOCATION PICKER
+  // --------------------------------------------------
 
-    final buttonPosition = renderBox.localToGlobal(Offset.zero);
-    final buttonSize = renderBox.size;
-
-    final screenWidth = MediaQuery.of(context).size.width;
-
-    final selectedType = await showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close',
-      barrierColor: Colors.black26,
-      transitionDuration: const Duration(milliseconds: 300),
-      pageBuilder: (context, animation, secondaryAnimation) {
-        return Stack(
-          children: [
-            Positioned(
-              top: buttonPosition.dy + buttonSize.height + 12,
-              right: screenWidth - buttonPosition.dx - buttonSize.width,
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: 120,
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9F9F5),
-                    borderRadius: BorderRadius.circular(30),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black26,
-                        blurRadius: 18,
-                        offset: Offset(0, 5),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _activityTypeOption(
-                        context,
-                        'Event',
-                        Icons.event,
-                        'event',
-                      ),
-                      const SizedBox(height: 5),
-                      _activityTypeOption(
-                        context,
-                        'Hangout',
-                        Icons.groups,
-                        'hangout',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        return SlideTransition(
-          position:
-              Tween<Offset>(
-                begin: const Offset(0, -0.15),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: animation,
-                  curve: Curves.easeOutCubic,
-                ),
-              ),
-          child: FadeTransition(
-            opacity: animation,
-            child: child,
-          ),
-        );
-      },
-    );
-
-    if (selectedType != null && mounted) {
-      showCreateActivityForm(selectedType);
-    }
-  }
-
-  Widget _activityTypeOption(
-    BuildContext context,
-    String label,
-    IconData icon,
-    String type,
-  ) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(22),
-      onTap: () => Navigator.pop(context, type),
-      child: Container(
-        width: 125,
-        padding: const EdgeInsets.symmetric(vertical: 15),
-        child: Column(
-          children: [
-            Icon(icon, color: const Color(0xFF287A52), size: 25),
-            const SizedBox(height: 5),
-            Text(
-              label,
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF29372D),
-              ),
-            ),
-          ],
-        ),
+  Future<LatLng?> showLocationPicker({
+    required LatLng initialPosition,
+  }) async {
+    final pickerController = VmapController(
+      VmapCamera(
+        center: initialPosition,
+        zoom: 17,
+        pitch: 0,
       ),
     );
-  }
 
-  Future<void> showCreateActivityForm(String type) async {
-    final titleController = TextEditingController();
-    final descriptionController = TextEditingController();
+    LatLng? pickedPosition;
 
-    String selectedLocation = departmentLocations.first.name;
-    bool isSaving = false;
-
-    await showGeneralDialog(
+    return showDialog<LatLng>(
       context: context,
       barrierDismissible: false,
-      barrierLabel: 'Create activity',
-      barrierColor: Colors.black38,
-      transitionDuration: const Duration(milliseconds: 250),
-      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+      builder: (dialogContext) {
         return StatefulBuilder(
-          builder: (context, updateDialog) {
-            return Center(
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: MediaQuery.of(context).size.width * 0.88,
-                  constraints: const BoxConstraints(maxHeight: 550),
-                  padding: const EdgeInsets.all(22),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9F9F5),
-                    borderRadius: BorderRadius.circular(30),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black26,
-                        blurRadius: 25,
-                      ),
+          builder: (context, updatePicker) {
+            return Dialog.fullscreen(
+              child: Stack(
+                children: [
+                  Vmap(
+                    controller: pickerController,
+                    style: VmapStyle.url(
+                      'https://tiles.openfreemap.org/styles/liberty',
+                    ),
+                    onTap: (point) {
+                      updatePicker(() {
+                        pickedPosition = point;
+                      });
+                    },
+                    markers: [
+                      if (pickedPosition != null)
+                        VmapMarker(
+                          point: pickedPosition!,
+                          width: 50,
+                          height: 60,
+                          alignment: Alignment.bottomCenter,
+                          child: const Icon(
+                            Icons.location_pin,
+                            color: Color(0xFFD97735),
+                            size: 48,
+                          ),
+                        ),
                     ],
                   ),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              type == 'event' ? Icons.event : Icons.groups,
-                              color: const Color(0xFF287A52),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                type == 'event'
-                                    ? 'Create an event'
-                                    : 'Start a hangout',
-                                style: const TextStyle(
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF29372D),
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () => Navigator.pop(dialogContext),
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        TextField(
-                          controller: titleController,
-                          decoration: InputDecoration(
-                            hintText: type == 'event'
-                                ? 'Event name'
-                                : 'What are you doing?',
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(15),
-                            ),
+
+                  SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          IconButton.filled(
+                            onPressed: () {
+                              Navigator.pop(dialogContext);
+                            },
+                            icon: const Icon(Icons.close),
                           ),
-                        ),
-                        const SizedBox(height: 14),
-                        TextField(
-                          controller: descriptionController,
-                          maxLines: 3,
-                          decoration: InputDecoration(
-                            hintText: 'Add a description...',
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(15),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        const Text(
-                          'Where?',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 8),
-                        DropdownButtonFormField<String>(
-                          value: selectedLocation,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(15),
-                            ),
-                          ),
-                          items: departmentLocations.map((place) {
-                            return DropdownMenuItem(
-                              value: place.name,
-                              child: Text(place.name),
-                            );
-                          }).toList(),
-                          onChanged: (value) {
-                            if (value != null) {
-                              updateDialog(() {
-                                selectedLocation = value;
-                              });
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 22),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: isSaving
-                                ? null
-                                : () async {
-                                    if (titleController.text.trim().isEmpty) {
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Enter a title first.'),
-                                        ),
-                                      );
-                                      return;
-                                    }
-
-                                    updateDialog(() => isSaving = true);
-
-                                    try {
-                                      final place = departmentLocations
-                                          .firstWhere(
-                                            (p) => p.name == selectedLocation,
-                                          );
-
-                                      await ActivityService().createActivity(
-                                        type: type,
-                                        title: titleController.text.trim(),
-                                        description: descriptionController.text
-                                            .trim(),
-                                        locationName: place.name,
-                                        latitude: place.position.latitude,
-                                        longitude: place.position.longitude,
-                                      );
-
-                                      if (!mounted) return;
-
-                                      Navigator.pop(dialogContext);
-                                      await _loadActivities();
-
-                                      ScaffoldMessenger.of(
-                                        this.context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Published successfully!',
-                                          ),
-                                        ),
-                                      );
-                                    } catch (e) {
-                                      updateDialog(() => isSaving = false);
-                                      ScaffoldMessenger.of(
-                                        this.context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            'Could not publish: $e',
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF287A52),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 15),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                            ),
+                          const SizedBox(width: 12),
+                          const Expanded(
                             child: Text(
-                              isSaving ? 'Publishing...' : 'Publish',
+                              'Choose a location',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
+
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 25,
+                    child: SafeArea(
+                      child: ElevatedButton(
+                        onPressed: pickedPosition == null
+                            ? null
+                            : () {
+                                Navigator.pop(
+                                  dialogContext,
+                                  pickedPosition,
+                                );
+                              },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF287A52),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 16,
+                          ),
+                        ),
+                        child: const Text('Confirm location'),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             );
           },
         );
       },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        return FadeTransition(
-          opacity: animation,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.92, end: 1).animate(animation),
-            child: child,
-          ),
-        );
-      },
+    );
+  }
+
+  // --------------------------------------------------
+  // CREATE EVENT / HANGOUT FORM
+  // --------------------------------------------------
+
+  Future<void> showCreateActivityForm(String type) async {
+    titleController.clear();
+    descriptionController.clear();
+    participantsController.clear();
+
+    final imagePicker = ImagePicker();
+
+    String selectedLocation = 'Pinned location';
+
+    LatLng selectedPosition = const LatLng(
+      11.3219,
+      75.9353,
     );
 
-    titleController.dispose();
-    descriptionController.dispose();
-  }
+    bool isSaving = false;
+    bool isPickingImages = false;
 
-  void addWaypoint(String name, LatLng position) {
-    setState(() {
-      isJourneyPanelOpen = true;
-      waypoints.add(
-        Waypoint(name: name, position: position),
-      );
-    });
+    DateTime selectedDate = DateUtils.dateOnly(
+      DateTime.now().add(const Duration(hours: 1)),
+    );
 
-    widget.onJourneyChanged?.call(true);
+    final initialStart = TimeOfDay.fromDateTime(
+      DateTime.now().add(const Duration(hours: 1)),
+    );
 
-    debugPrint('WAYPOINT ADDED: $name');
-    debugPrint('TOTAL WAYPOINTS: ${waypoints.length}');
-  }
+    final initialEnd = TimeOfDay.fromDateTime(
+      DateTime.now().add(const Duration(hours: 3)),
+    );
 
-  void removeWaypoint(int index) {
-    setState(() {
-      waypoints.removeAt(index);
-      routePoints.clear();
-    });
-  }
+    TimeOfDay startTime = initialStart;
+    TimeOfDay endTime = initialEnd;
 
-  void closeJourneyPanel() {
-    setState(() {
-      isJourneyPanelOpen = false;
-    });
+    List<XFile> selectedImages = [];
 
-    widget.onJourneyChanged?.call(false);
-  }
-
-  void openJourneyPanel() {
-    setState(() {
-      isJourneyPanelOpen = true;
-    });
-
-    widget.onJourneyChanged?.call(true);
-  }
-
-  Future<void> buildRoute() async {
-    if (waypoints.length < 2) return;
-
-    setState(() {
-      isLoadingRoute = true;
-    });
-
-    try {
-      final route = await RouteService.getWalkingRoute(
-        waypoints.map((waypoint) => waypoint.position).toList(),
-      );
-
-      setState(() {
-        routePoints = route;
-      });
-
-      debugPrint('ROUTE POINTS: ${routePoints.length}');
-    } catch (e) {
-      debugPrint('ROUTE ERROR: $e');
-    } finally {
-      setState(() {
-        isLoadingRoute = false;
-      });
+    String formatDate(DateTime date) {
+      return '${date.day}/${date.month}/${date.year}';
     }
-  }
 
-  void restrictCamera(VmapCamera camera) {
-    final lat = camera.center.latitude.clamp(south, north);
-    final lng = camera.center.longitude.clamp(west, east);
-
-    if (lat != camera.center.latitude || lng != camera.center.longitude) {
-      controller.camera = camera.copyWith(
-        center: LatLng(lat, lng),
+    DateTime combineDateAndTime(
+      DateTime date,
+      TimeOfDay time,
+    ) {
+      return DateTime(
+        date.year,
+        date.month,
+        date.day,
+        time.hour,
+        time.minute,
       );
     }
+
+    await showGeneralDialog(
+      context: this.context,
+      barrierDismissible: false,
+      barrierLabel: 'Create activity',
+      barrierColor: Colors.black38,
+      transitionDuration: const Duration(milliseconds: 250),
+      pageBuilder:
+          (
+            dialogContext,
+            animation,
+            secondaryAnimation,
+          ) {
+            return StatefulBuilder(
+              builder: (context, updateDialog) {
+                return Center(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      width: MediaQuery.of(context).size.width * 0.88,
+                      constraints: const BoxConstraints(
+                        maxHeight: 680,
+                      ),
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF9F9F5),
+                        borderRadius: BorderRadius.circular(30),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Colors.black26,
+                            blurRadius: 25,
+                          ),
+                        ],
+                      ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Header
+                            Row(
+                              children: [
+                                Icon(
+                                  type == 'event' ? Icons.event : Icons.groups,
+                                  color: const Color(0xFF287A52),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    type == 'event'
+                                        ? 'Create an event'
+                                        : 'Start a hangout',
+                                    style: const TextStyle(
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF29372D),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: isSaving
+                                      ? null
+                                      : () {
+                                          Navigator.pop(dialogContext);
+                                        },
+                                  icon: const Icon(Icons.close),
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 18),
+
+                            // Title
+                            TextField(
+                              controller: titleController,
+                              decoration: InputDecoration(
+                                hintText: type == 'event'
+                                    ? 'Event name'
+                                    : 'What are you doing?',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(15),
+                                ),
+                              ),
+                            ),
+
+                            const SizedBox(height: 14),
+
+                            // Description
+                            TextField(
+                              controller: descriptionController,
+                              maxLines: 3,
+                              decoration: InputDecoration(
+                                hintText: 'Add a description...',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(15),
+                                ),
+                              ),
+                            ),
+
+                            const SizedBox(height: 18),
+
+                            const Text(
+                              'Where?',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+
+                            // Location picker button
+                            InkWell(
+                              borderRadius: BorderRadius.circular(15),
+                              onTap: () async {
+                                final position = await showLocationPicker(
+                                  initialPosition: selectedPosition,
+                                );
+
+                                if (position != null && dialogContext.mounted) {
+                                  updateDialog(() {
+                                    selectedPosition = position;
+                                    selectedLocation = 'Pinned location';
+                                  });
+                                }
+                              },
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: Colors.grey.shade400,
+                                  ),
+                                  borderRadius: BorderRadius.circular(15),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.location_on,
+                                      color: Color(0xFF287A52),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const Text(
+                                            'Choose a point on the map',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            '${selectedPosition.latitude.toStringAsFixed(5)}, '
+                                            '${selectedPosition.longitude.toStringAsFixed(5)}',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.grey,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const Icon(Icons.map_outlined),
+                                  ],
+                                ),
+                              ),
+                            ),
+
+                            const SizedBox(height: 18),
+
+                            // Date
+                            const Text(
+                              'Date',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.calendar_month),
+                                label: Text(formatDate(selectedDate)),
+                                onPressed: () async {
+                                  final date = await showDatePicker(
+                                    context: dialogContext,
+                                    initialDate: selectedDate,
+                                    firstDate: DateTime.now(),
+                                    lastDate: DateTime.now().add(
+                                      const Duration(days: 365),
+                                    ),
+                                  );
+
+                                  if (date != null && dialogContext.mounted) {
+                                    updateDialog(() {
+                                      selectedDate = date;
+                                    });
+                                  }
+                                },
+                              ),
+                            ),
+
+                            const SizedBox(height: 14),
+
+                            // Start and end time
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Starts at',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: OutlinedButton(
+                                          onPressed: () async {
+                                            final time = await showTimePicker(
+                                              context: dialogContext,
+                                              initialTime: startTime,
+                                            );
+
+                                            if (time != null &&
+                                                dialogContext.mounted) {
+                                              updateDialog(() {
+                                                startTime = time;
+                                              });
+                                            }
+                                          },
+                                          child: Text(
+                                            startTime.format(context),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Ends at',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: OutlinedButton(
+                                          onPressed: () async {
+                                            final time = await showTimePicker(
+                                              context: dialogContext,
+                                              initialTime: endTime,
+                                            );
+
+                                            if (time != null &&
+                                                dialogContext.mounted) {
+                                              updateDialog(() {
+                                                endTime = time;
+                                              });
+                                            }
+                                          },
+                                          child: Text(
+                                            endTime.format(context),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 14),
+
+                            // Participant limit
+                            TextField(
+                              controller: participantsController,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                hintText: 'Maximum participants (optional)',
+                                prefixIcon: const Icon(
+                                  Icons.people_outline,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(15),
+                                ),
+                              ),
+                            ),
+
+                            // Event photos
+                            if (type == 'event') ...[
+                              const SizedBox(height: 20),
+                              const Text(
+                                'Event photos (up to 2)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
+                              Row(
+                                children: [
+                                  ...selectedImages.asMap().entries.map(
+                                    (entry) {
+                                      final index = entry.key;
+                                      final image = entry.value;
+
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 10,
+                                        ),
+                                        child: Stack(
+                                          children: [
+                                            ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              child: Image.file(
+                                                File(image.path),
+                                                width: 85,
+                                                height: 85,
+                                                fit: BoxFit.cover,
+                                              ),
+                                            ),
+                                            Positioned(
+                                              top: 2,
+                                              right: 2,
+                                              child: GestureDetector(
+                                                onTap: () {
+                                                  updateDialog(() {
+                                                    selectedImages.removeAt(
+                                                      index,
+                                                    );
+                                                  });
+                                                },
+                                                child: const CircleAvatar(
+                                                  radius: 12,
+                                                  backgroundColor:
+                                                      Colors.black54,
+                                                  child: Icon(
+                                                    Icons.close,
+                                                    color: Colors.white,
+                                                    size: 15,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+
+                                  if (selectedImages.length < 2)
+                                    GestureDetector(
+                                      onTap: isPickingImages
+                                          ? null
+                                          : () async {
+                                              updateDialog(() {
+                                                isPickingImages = true;
+                                              });
+
+                                              try {
+                                                final remaining =
+                                                    2 - selectedImages.length;
+
+                                                final images = await imagePicker
+                                                    .pickMultiImage(
+                                                      limit: remaining,
+                                                      imageQuality: 85,
+                                                    );
+
+                                                if (images.isNotEmpty &&
+                                                    dialogContext.mounted) {
+                                                  updateDialog(() {
+                                                    selectedImages.addAll(
+                                                      images.take(remaining),
+                                                    );
+                                                  });
+                                                }
+                                              } catch (e) {
+                                                debugPrint(
+                                                  'IMAGE PICKER ERROR: $e',
+                                                );
+
+                                                if (mounted) {
+                                                  ScaffoldMessenger.of(
+                                                    this.context,
+                                                  ).showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(
+                                                        'Could not select images: $e',
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                              } finally {
+                                                if (dialogContext.mounted) {
+                                                  updateDialog(() {
+                                                    isPickingImages = false;
+                                                  });
+                                                }
+                                              }
+                                            },
+                                      child: Container(
+                                        width: 85,
+                                        height: 85,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFE5EDE5),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          border: Border.all(
+                                            color: const Color(0xFF287A52),
+                                          ),
+                                        ),
+                                        child: const Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              Icons
+                                                  .add_photo_alternate_outlined,
+                                              color: Color(0xFF287A52),
+                                              size: 27,
+                                            ),
+                                            SizedBox(height: 4),
+                                            Text(
+                                              'Add photo',
+                                              style: TextStyle(fontSize: 11),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+
+                            const SizedBox(height: 22),
+
+                            // Publish
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton(
+                                onPressed: isSaving
+                                    ? null
+                                    : () async {
+                                        if (titleController.text
+                                            .trim()
+                                            .isEmpty) {
+                                          ScaffoldMessenger.of(
+                                            this.context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Enter a title first.',
+                                              ),
+                                            ),
+                                          );
+                                          return;
+                                        }
+
+                                        final startsAt = combineDateAndTime(
+                                          selectedDate,
+                                          startTime,
+                                        );
+
+                                        final endsAt = combineDateAndTime(
+                                          selectedDate,
+                                          endTime,
+                                        );
+
+                                        if (!startsAt.isAfter(
+                                          DateTime.now(),
+                                        )) {
+                                          ScaffoldMessenger.of(
+                                            this.context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Please choose a future start time.',
+                                              ),
+                                            ),
+                                          );
+                                          return;
+                                        }
+
+                                        if (!endsAt.isAfter(startsAt)) {
+                                          ScaffoldMessenger.of(
+                                            this.context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'End time must be after start time.',
+                                              ),
+                                            ),
+                                          );
+                                          return;
+                                        }
+
+                                        final participantText =
+                                            participantsController.text.trim();
+
+                                        final maxParticipants =
+                                            participantText.isEmpty
+                                            ? null
+                                            : int.tryParse(
+                                                participantText,
+                                              );
+
+                                        if (participantText.isNotEmpty &&
+                                            (maxParticipants == null ||
+                                                maxParticipants <= 0)) {
+                                          ScaffoldMessenger.of(
+                                            this.context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Enter a valid participant limit.',
+                                              ),
+                                            ),
+                                          );
+                                          return;
+                                        }
+
+                                        updateDialog(() {
+                                          isSaving = true;
+                                        });
+
+                                        try {
+                                          await ActivityService()
+                                              .createActivity(
+                                                type: type,
+                                                title: titleController.text
+                                                    .trim(),
+                                                description:
+                                                    descriptionController.text
+                                                        .trim(),
+                                                locationName: selectedLocation,
+                                                latitude:
+                                                    selectedPosition.latitude,
+                                                longitude:
+                                                    selectedPosition.longitude,
+                                                startsAt: startsAt,
+                                                endsAt: endsAt,
+                                                maxParticipants:
+                                                    maxParticipants,
+                                                imageFilePaths: selectedImages
+                                                    .map((image) => image.path)
+                                                    .toList(),
+                                              );
+
+                                          if (!mounted) return;
+
+                                          Navigator.pop(dialogContext);
+
+                                          await _loadActivities();
+
+                                          if (!mounted) return;
+
+                                          ScaffoldMessenger.of(
+                                            this.context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Published successfully!',
+                                              ),
+                                            ),
+                                          );
+                                        } catch (e) {
+                                          debugPrint('PUBLISH ERROR: $e');
+
+                                          if (dialogContext.mounted) {
+                                            updateDialog(() {
+                                              isSaving = false;
+                                            });
+                                          }
+
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(
+                                              this.context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Could not publish: $e',
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        }
+                                      },
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF287A52),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 15,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                                child: Text(
+                                  isSaving ? 'Publishing...' : 'Publish',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+      transitionBuilder:
+          (
+            context,
+            animation,
+            secondaryAnimation,
+            child,
+          ) {
+            return FadeTransition(
+              opacity: animation,
+              child: ScaleTransition(
+                scale: Tween<double>(
+                  begin: 0.92,
+                  end: 1,
+                ).animate(animation),
+                child: child,
+              ),
+            );
+          },
+    );
   }
+
+  // --------------------------------------------------
+  // PLACE DETAILS
+  // --------------------------------------------------
 
   void showPlaceDetails({
     required String name,
@@ -537,7 +1085,7 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
                   width: 38,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Color(0xFFD4D5CE),
+                    color: const Color(0xFFD4D5CE),
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
@@ -570,18 +1118,6 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
                   color: Color(0xFF858780),
                 ),
               ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    addWaypoint(name, position);
-                    Navigator.pop(sheetContext);
-                  },
-                  icon: const Icon(Icons.add_location_alt),
-                  label: const Text('Add waypoint'),
-                ),
-              ),
             ],
           ),
         );
@@ -589,255 +1125,25 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
     );
   }
 
-  void showActivityDetails({
-    required String title,
-    required String category,
-    required String description,
-    required String location,
-    required LatLng position,
-    required Color color,
-    required IconData icon,
-  }) {
+  // --------------------------------------------------
+  // ACTIVITY DETAILS
+  // --------------------------------------------------
+
+  void showActivityDetails(Activity activity) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      useSafeArea: true,
       builder: (sheetContext) {
-        return Container(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-          decoration: const BoxDecoration(
-            color: Color(0xFFF9F9F5),
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(28),
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD4D5CE),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 25,
-                    backgroundColor: color,
-                    child: Icon(icon, color: Colors.white),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          category.toUpperCase(),
-                          style: const TextStyle(
-                            fontSize: 10,
-                            letterSpacing: 1.2,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF858780),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          title,
-                          style: const TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF29372D),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Text(
-                description,
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: Color(0xFF555B52),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.location_on_outlined,
-                    size: 19,
-                    color: Color(0xFF718071),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    location,
-                    style: const TextStyle(
-                      color: Color(0xFF718071),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${position.latitude.toStringAsFixed(5)}, '
-                '${position.longitude.toStringAsFixed(5)}',
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: Color(0xFF858780),
-                ),
-              ),
-            ],
-          ),
-        );
+        return ActivityDetailsSheet(activity: activity);
       },
     );
   }
 
-  Widget buildJourneyPanel() {
-    return DraggableScrollableSheet(
-      initialChildSize: 0.22,
-      minChildSize: 0.16,
-      maxChildSize: 0.60,
-      snap: true,
-      snapSizes: const [0.22, 0.60],
-      builder: (context, scrollController) {
-        return Container(
-          decoration: const BoxDecoration(
-            color: Color(0xFFF9F9F5),
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(26),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Color(0x26000000),
-                blurRadius: 15,
-                offset: Offset(0, -3),
-              ),
-            ],
-          ),
-          child: ListView(
-            controller: scrollController,
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD5D8CF),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Your journey',
-                    style: TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF29372D),
-                    ),
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${waypoints.length} ${waypoints.length == 1 ? 'stop' : 'stops'}',
-                        style: const TextStyle(
-                          color: Color(0xFF718071),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: closeJourneyPanel,
-                        icon: const Icon(
-                          Icons.keyboard_arrow_down,
-                          size: 28,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: waypoints.length < 2 || isLoadingRoute
-                      ? null
-                      : buildRoute,
-                  icon: const Icon(Icons.directions_walk),
-                  label: Text(
-                    isLoadingRoute ? 'Finding route...' : 'Show walking route',
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF287A52),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (waypoints.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    'Tap a place on the map to add your first stop.',
-                    style: TextStyle(color: Color.fromARGB(255, 0, 0, 0)),
-                  ),
-                ),
-              ...waypoints.asMap().entries.map((entry) {
-                final index = entry.key;
-                final waypoint = entry.value;
-
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: CircleAvatar(
-                    radius: 16,
-                    backgroundColor: const Color(0xFF477B60),
-                    child: Text(
-                      '${index + 1}',
-                      style: const TextStyle(
-                        color: Color.fromARGB(255, 67, 67, 67),
-                      ),
-                    ),
-                  ),
-                  title: Text(
-                    waypoint.name,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: Color.fromARGB(255, 78, 77, 77),
-                      fontSize: 14,
-                    ),
-                  ),
-                  trailing: IconButton(
-                    onPressed: () => removeWaypoint(index),
-                    icon: const Icon(
-                      Icons.close,
-                      color: Color(0xFF858780),
-                    ),
-                  ),
-                );
-              }),
-            ],
-          ),
-        );
-      },
-    );
-  }
+  // --------------------------------------------------
+  // MAIN MAP UI
+  // --------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -848,6 +1154,8 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
             onCameraMove: (camera) {
               mapZoom.value = camera.zoom;
             },
+            minZoom: 13,
+            maxZoom: 19,
             onFeatureTap: (feature, point) {
               if (feature.sourceLayer == 'building') {
                 debugPrint('BUILDING: ${feature.properties}');
@@ -876,85 +1184,70 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
               VmapStyleEdit.paint(
                 'background',
                 'background-color',
-                '#F3F1E8',
+                '#20272D',
               ),
               VmapStyleEdit.paint(
                 'park',
                 'fill-color',
-                '#A8D69A',
+                '#293F35',
               ),
               VmapStyleEdit.paint(
                 'landcover_grass',
                 'fill-color',
-                '#8FCB79',
+                '#304638',
               ),
               VmapStyleEdit.paint(
                 'landcover_wood',
                 'fill-color',
-                '#5F9F68',
+                '#243B30',
               ),
               VmapStyleEdit.paint(
                 'landuse_pitch',
                 'fill-color',
-                '#83C98B',
+                '#354E3B',
               ),
               VmapStyleEdit.paint(
                 'landuse_track',
                 'fill-color',
-                '#E8A66B',
+                '#55483C',
               ),
               VmapStyleEdit.paint(
                 'water',
                 'fill-color',
-                '#83C5DA',
+                '#263F50',
               ),
               VmapStyleEdit.paint(
                 'building',
                 'fill-color',
-                '#E8CBA5',
+                '#D2B887',
               ),
               VmapStyleEdit.paint(
                 'building-3d',
                 'fill-extrusion-color',
-                '#E8CBA5',
+                '#B99B6B',
+              ),
+              VmapStyleEdit.paint(
+                'road_minor',
+                'line-color',
+                '#89949D',
+              ),
+              VmapStyleEdit.paint(
+                'road_secondary_tertiary',
+                'line-color',
+                '#A5ADB4',
+              ),
+              VmapStyleEdit.paint(
+                'road_trunk_primary',
+                'line-color',
+                '#C2A875',
+              ),
+              VmapStyleEdit.paint(
+                'road_motorway',
+                'line-color',
+                '#C2A875',
               ),
             ],
             pins: VmapPins.standard,
-            overlay: VmapOverlay(
-              sources: {
-                'walking-route': {
-                  'type': 'geojson',
-                  'data': {
-                    'type': 'Feature',
-                    'geometry': {
-                      'type': 'LineString',
-                      'coordinates': routePoints.map((point) {
-                        return [
-                          point.longitude,
-                          point.latitude,
-                        ];
-                      }).toList(),
-                    },
-                    'properties': {},
-                  },
-                },
-              },
-              layers: [
-                {
-                  'id': 'walking-route-line',
-                  'type': 'line',
-                  'source': 'walking-route',
-                  'paint': {
-                    'line-color': '#287A52',
-                    'line-width': 5,
-                  },
-                  'layout': {
-                    'line-cap': 'round',
-                    'line-join': 'round',
-                  },
-                },
-              ],
-            ),
             markers: [
               // Department markers
               ...departmentLocations.map((place) {
@@ -990,50 +1283,54 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
                 );
               }),
 
-              // Waypoint markers
-              ...waypoints.asMap().entries.map((entry) {
-                final index = entry.key;
-                final waypoint = entry.value;
-
-                return VmapMarker(
-                  point: waypoint.position,
-                  width: 40,
-                  height: 45,
-                  name: waypoint.name,
+              // Current GPS location marker
+              if (currentLocation != null)
+                VmapMarker(
+                  point: currentLocation!,
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  name: 'Your location',
                   child: Container(
+                    width: 25,
+                    height: 25,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF477B60),
+                      color: const Color(0xFF2585F5),
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: Colors.white,
-                        width: 2,
+                        width: 4,
                       ),
-                      boxShadow: [
+                      boxShadow: const [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          blurRadius: 5,
+                          color: Colors.black26,
+                          blurRadius: 8,
+                          spreadRadius: 2,
                         ),
                       ],
                     ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '${index + 1}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
                   ),
-                );
-              }),
+                ),
 
-              // Dynamic activity markers from Supabase
+              // Event and Hangout markers
               ...activities
-                  .where(
-                    (activity) =>
-                        activity.latitude != null && activity.longitude != null,
-                  )
+                  .where((activity) {
+                    final now = DateTime.now();
+
+                    if (activity.latitude == null ||
+                        activity.longitude == null) {
+                      return false;
+                    }
+
+                    final visibleFrom = activity.type == 'event'
+                        ? activity.startsAt.subtract(
+                            const Duration(minutes: 60),
+                          )
+                        : activity.startsAt;
+
+                    return !now.isBefore(visibleFrom) &&
+                        now.isBefore(activity.endsAt);
+                  })
                   .map((activity) {
                     final position = LatLng(
                       activity.latitude!,
@@ -1048,7 +1345,6 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
 
                     final icon = isEvent ? Icons.event : Icons.groups;
 
-                    // Keep animation files in Flutter; Supabase stores activity data.
                     final animationAsset = isEvent
                         ? 'assets/animations/dancer-woman.json'
                         : 'assets/animations/man-waiving-hand.json';
@@ -1061,15 +1357,7 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
                       name: activity.title,
                       child: GestureDetector(
                         onTap: () {
-                          showActivityDetails(
-                            title: activity.title,
-                            category: isEvent ? 'Event' : 'Hangout',
-                            description: activity.description ?? '',
-                            location: activity.locationName,
-                            position: position,
-                            color: color,
-                            icon: icon,
-                          );
+                          showActivityDetails(activity);
                         },
                         child: ActivityMapMarker(
                           icon: icon,
@@ -1084,45 +1372,48 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
             ],
           ),
 
+          // Notifications button
           Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            bottom: 0,
-            child: isJourneyPanelOpen
-                ? buildJourneyPanel()
-                : const SizedBox.shrink(),
+            top: 30,
+            right: 80,
+            child: SafeArea(
+              child: const NotificationBell(),
+            ),
           ),
 
-          if (waypoints.isNotEmpty && !isJourneyPanelOpen)
-            Positioned(
-              right: 16,
-              bottom: 100,
-              child: ElevatedButton.icon(
-                onPressed: openJourneyPanel,
-                icon: const Icon(Icons.route),
-                label: const Text('Journey'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF287A52),
-                  foregroundColor: Colors.white,
-                  elevation: 5,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 12,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(30),
-                  ),
-                ),
-              ),
-            ),
+          // Add Event / Hangout menu
           Positioned(
             right: 20,
-            top: 100,
+            top: 80,
             child: ActivityPillMenu(
               onSelected: (type) {
                 showCreateActivityForm(type);
               },
+            ),
+          ),
+
+          // Locate me button
+          Positioned(
+            right: 20,
+            bottom: 110,
+            child: SafeArea(
+              child: FloatingActionButton.small(
+                heroTag: 'roam_my_location',
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF2585F5),
+                elevation: 5,
+                onPressed: isLocating ? null : _goToCurrentLocation,
+                child: isLocating
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF2585F5),
+                        ),
+                      )
+                    : const Icon(Icons.my_location),
+              ),
             ),
           ),
         ],
@@ -1130,6 +1421,10 @@ class _Map3DTestScreenState extends State<Map3DTestScreen> {
     );
   }
 }
+
+// --------------------------------------------------
+// ANIMATED ACTIVITY MARKER
+// --------------------------------------------------
 
 class ActivityMapMarker extends StatefulWidget {
   final IconData icon;
@@ -1219,6 +1514,26 @@ class _ActivityMapMarkerState extends State<ActivityMapMarker>
                         widget.animationAsset!,
                         fit: BoxFit.contain,
                         repeat: true,
+                        animate: true,
+                        onLoaded: (composition) {
+                          debugPrint(
+                            'LOTTIE LOADED: ${widget.animationAsset}',
+                          );
+                          debugPrint(
+                            'Animation duration: ${composition.duration}',
+                          );
+                        },
+                        errorBuilder: (context, error, stackTrace) {
+                          debugPrint(
+                            'LOTTIE ERROR (${widget.animationAsset}): $error',
+                          );
+
+                          return Icon(
+                            widget.icon,
+                            color: widget.color,
+                            size: 40,
+                          );
+                        },
                       ),
                     )
                   : Container(

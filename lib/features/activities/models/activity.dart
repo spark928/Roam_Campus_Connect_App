@@ -13,6 +13,15 @@ class Activity {
   final int? maxParticipants;
   final String status;
 
+  // Original Supabase Storage paths.
+  final List<String> imagePaths;
+
+  // Details loaded from profiles and Supabase Storage.
+  final String? creatorName;
+  final String? creatorUsername;
+  final String? creatorAvatarUrl;
+  final List<String> imageUrls;
+
   const Activity({
     required this.id,
     required this.creatorId,
@@ -27,23 +36,61 @@ class Activity {
     required this.endsAt,
     this.maxParticipants,
     required this.status,
+    this.imagePaths = const [],
+    this.creatorName,
+    this.creatorUsername,
+    this.creatorAvatarUrl,
+    this.imageUrls = const [],
   });
 
-  factory Activity.fromJson(Map<String, dynamic> json) {
+  Activity copyWith({
+    String? creatorName,
+    String? creatorUsername,
+    String? creatorAvatarUrl,
+    List<String>? imageUrls,
+  }) {
     return Activity(
-      id: json['id'],
-      creatorId: json['creator_id'],
-      type: json['type'],
-      title: json['title'],
-      description: json['description'],
-      placeId: json['place_id'],
-      locationName: json['location_name'],
+      id: id,
+      creatorId: creatorId,
+      type: type,
+      title: title,
+      description: description,
+      placeId: placeId,
+      locationName: locationName,
+      latitude: latitude,
+      longitude: longitude,
+      startsAt: startsAt,
+      endsAt: endsAt,
+      maxParticipants: maxParticipants,
+      status: status,
+      imagePaths: imagePaths,
+      creatorName: creatorName ?? this.creatorName,
+      creatorUsername: creatorUsername ?? this.creatorUsername,
+      creatorAvatarUrl: creatorAvatarUrl ?? this.creatorAvatarUrl,
+      imageUrls: imageUrls ?? this.imageUrls,
+    );
+  }
+
+  factory Activity.fromJson(Map<String, dynamic> json) {
+    final rawImages = json['image_paths'];
+
+    return Activity(
+      id: json['id'].toString(),
+      creatorId: json['creator_id'].toString(),
+      type: json['type'].toString(),
+      title: json['title'].toString(),
+      description: json['description']?.toString(),
+      placeId: json['place_id']?.toString(),
+      locationName: json['location_name']?.toString() ?? 'Unknown location',
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
-      startsAt: DateTime.parse(json['starts_at']),
-      endsAt: DateTime.parse(json['ends_at']),
-      maxParticipants: json['max_participants'],
-      status: json['status'],
+      startsAt: DateTime.parse(json['starts_at'].toString()),
+      endsAt: DateTime.parse(json['ends_at'].toString()),
+      maxParticipants: (json['max_participants'] as num?)?.toInt(),
+      status: json['status']?.toString() ?? 'active',
+      imagePaths: rawImages is List
+          ? rawImages.map((image) => image.toString()).toList()
+          : [],
     );
   }
 }

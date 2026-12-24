@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:roam_campus_connect/features/chats/services/chat_service.dart';
 
 class ChatDetailScreen extends StatefulWidget {
@@ -25,13 +28,17 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final ScrollController _scrollController = ScrollController();
 
   final ChatService _chatService = ChatService();
+  final SupabaseClient _supabase = Supabase.instance.client;
+
+  StreamSubscription<List<Map<String, dynamic>>>? _messageSubscription;
 
   List<Map<String, dynamic>> _messages = [];
 
   bool _isLoading = true;
   bool _isSending = false;
-  String? _error;
+  bool _isMarkingSeen = false;
 
+  String? _error;
   late String _currentUserId;
 
   @override
@@ -39,39 +46,81 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     super.initState();
 
     _currentUserId = _chatService.currentUserId;
-    _loadMessages();
+
+    _subscribeToMessages();
   }
 
-  // Fetch messages belonging to this conversation.
-  Future<void> _loadMessages() async {
+  // --------------------------------------------------
+  // REALTIME MESSAGE SUBSCRIPTION
+  // --------------------------------------------------
+
+  void _subscribeToMessages() {
+    _messageSubscription?.cancel();
+
+    _messageSubscription = _supabase
+        .from('messages')
+        .stream(primaryKey: ['id'])
+        .eq('conversation_id', widget.conversationId)
+        .order('created_at', ascending: true)
+        .listen(
+          (data) {
+            if (!mounted) return;
+
+            setState(() {
+              _messages = data;
+              _isLoading = false;
+              _error = null;
+            });
+
+            _scrollToBottom();
+
+            // Automatically mark incoming messages as seen.
+            _markIncomingAsSeen(data);
+          },
+          onError: (error) {
+            if (!mounted) return;
+
+            setState(() {
+              _isLoading = false;
+              _error = error.toString();
+            });
+
+            debugPrint('Chat Realtime error: $error');
+          },
+        );
+  }
+
+  // --------------------------------------------------
+  // AUTOMATIC READ RECEIPTS
+  // --------------------------------------------------
+
+  Future<void> _markIncomingAsSeen(
+    List<Map<String, dynamic>> messages,
+  ) async {
+    if (_isMarkingSeen) return;
+
+    final hasUnread = messages.any((message) {
+      return message['sender_id'] != _currentUserId &&
+          message['is_read'] != true;
+    });
+
+    if (!hasUnread) return;
+
+    _isMarkingSeen = true;
+
     try {
-      // Mark messages sent by the other person as seen.
       await _chatService.markMessagesAsSeen(widget.conversationId);
-
-      final messages = await _chatService.fetchMessages(
-        widget.conversationId,
-      );
-
-      if (!mounted) return;
-
-      setState(() {
-        _messages = messages;
-        _isLoading = false;
-        _error = null;
-      });
-
-      _scrollToBottom();
     } catch (e) {
-      if (!mounted) return;
-
-      setState(() {
-        _isLoading = false;
-        _error = e.toString();
-      });
+      debugPrint('Could not mark messages as seen: $e');
+    } finally {
+      _isMarkingSeen = false;
     }
   }
 
-  // Send a message to Supabase.
+  // --------------------------------------------------
+  // SEND MESSAGE
+  // --------------------------------------------------
+
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
 
@@ -86,7 +135,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       );
 
       _messageController.clear();
-      await _loadMessages();
+
+      // Realtime automatically receives the inserted message.
+      // No manual fetchMessages() call is needed.
     } catch (e) {
       if (!mounted) return;
 
@@ -100,29 +151,46 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     }
   }
 
+  // --------------------------------------------------
+  // SCROLL
+  // --------------------------------------------------
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-      }
+      if (!_scrollController.hasClients) return;
+
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
     });
   }
+
+  // --------------------------------------------------
+  // TIME FORMAT
+  // --------------------------------------------------
 
   String _formatTime(String timestamp) {
     final date = DateTime.parse(timestamp).toLocal();
     return TimeOfDay.fromDateTime(date).format(context);
   }
 
+  // --------------------------------------------------
+  // DISPOSE
+  // --------------------------------------------------
+
   @override
   void dispose() {
+    _messageSubscription?.cancel();
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
+
+  // --------------------------------------------------
+  // MAIN UI
+  // --------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -143,12 +211,25 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   )
                 : _error != null
                 ? Center(
-                    child: TextButton(
-                      onPressed: () {
-                        setState(() => _isLoading = true);
-                        _loadMessages();
-                      },
-                      child: const Text('Retry'),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Could not load messages',
+                          style: TextStyle(color: Colors.white70),
+                        ),
+                        const SizedBox(height: 10),
+                        TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _isLoading = true;
+                              _error = null;
+                            });
+                            _subscribeToMessages();
+                          },
+                          child: const Text('Retry'),
+                        ),
+                      ],
                     ),
                   )
                 : _messages.isEmpty
@@ -160,19 +241,27 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   )
                 : ListView.builder(
                     controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
+                    padding: const EdgeInsets.fromLTRB(
+                      18,
+                      20,
+                      18,
+                      20,
+                    ),
                     itemCount: _messages.length,
                     itemBuilder: (context, index) {
                       return _buildMessage(_messages[index]);
                     },
                   ),
           ),
-
           _buildMessageInput(),
         ],
       ),
     );
   }
+
+  // --------------------------------------------------
+  // APP BAR
+  // --------------------------------------------------
 
   Widget _buildAppBar() {
     return ClipRect(
@@ -251,10 +340,14 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     );
   }
 
+  // --------------------------------------------------
+  // MESSAGE BUBBLE
+  // --------------------------------------------------
+
   Widget _buildMessage(Map<String, dynamic> message) {
     final isMe = message['sender_id'] == _currentUserId;
 
-    final timestamp = message['created_at'] as String;
+    final timestamp = message['created_at'].toString();
     final seenAt = message['seen_at'];
 
     return Align(
@@ -281,7 +374,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              message['content'] as String,
+              message['content']?.toString() ?? '',
               style: TextStyle(
                 color: isMe ? const Color(0xFF101710) : Colors.white,
                 fontSize: 14,
@@ -317,6 +410,10 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       ),
     );
   }
+
+  // --------------------------------------------------
+  // MESSAGE INPUT
+  // --------------------------------------------------
 
   Widget _buildMessageInput() {
     return SafeArea(
@@ -354,7 +451,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                     hintStyle: TextStyle(color: Colors.white38),
                     border: InputBorder.none,
                   ),
-                  onSubmitted: (_) => _isSending ? null : _sendMessage(),
+                  onSubmitted: (_) {
+                    if (!_isSending) _sendMessage();
+                  },
                 ),
               ),
             ),
@@ -363,16 +462,24 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               color: const Color(0xFF8FCB79),
               shape: const CircleBorder(),
               child: InkWell(
-                onTap: _sendMessage,
+                onTap: _isSending ? null : _sendMessage,
                 customBorder: const CircleBorder(),
-                child: const SizedBox(
+                child: SizedBox(
                   width: 46,
                   height: 46,
-                  child: Icon(
-                    Icons.arrow_upward_rounded,
-                    color: Color(0xFF101710),
-                    size: 22,
-                  ),
+                  child: _isSending
+                      ? const Padding(
+                          padding: EdgeInsets.all(13),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF101710),
+                          ),
+                        )
+                      : const Icon(
+                          Icons.arrow_upward_rounded,
+                          color: Color(0xFF101710),
+                          size: 22,
+                        ),
                 ),
               ),
             ),

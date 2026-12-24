@@ -50,7 +50,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
         _error = null;
       });
     } catch (e) {
-      print("Chat loading Error: $e");
       if (!mounted) return;
 
       setState(() {
@@ -272,128 +271,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
   // CHAT TILE
   // --------------------------------------------------
 
-  Widget _buildChatTile(Map<String, dynamic> chat) {
-    final unread = (chat['unread'] as num?)?.toInt() ?? 0;
-
-    final name = chat['name']?.toString() ?? 'ROAM Student';
-    final initials = chat['initials']?.toString() ?? 'R';
-
-    // Give each student a consistent avatar color.
-    final colorIndex = name.hashCode.abs() % _avatarColors.length;
-    final avatarColor = _avatarColors[colorIndex];
-
-    final message = chat['message']?.toString() ?? 'Start a conversation';
-    final time = _formatChatTime(chat['time']);
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(19),
-      onTap: () async {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ChatDetailScreen(
-              name: name,
-              initials: initials,
-              avatarColor: avatarColor,
-              conversationId: chat['conversationId'] as String,
-            ),
-          ),
-        );
-
-        // Refresh unread count and latest message when returning.
-        if (mounted) {
-          _loadChats();
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 13,
-        ),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.035),
-          borderRadius: BorderRadius.circular(19),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.055),
-          ),
-        ),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 25,
-              backgroundColor: avatarColor,
-              child: Text(
-                initials,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    name,
-                    style: const TextStyle(
-                      color: Color(0xFFF2F2F2),
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    message,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: unread > 0
-                          ? const Color(0xFFDADADA)
-                          : const Color(0xFF858A8F),
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  time,
-                  style: const TextStyle(
-                    color: Color(0xFF858A8F),
-                    fontSize: 10,
-                  ),
-                ),
-                const SizedBox(height: 7),
-                if (unread > 0)
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF8FCB79),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Text(
-                      '$unread',
-                      style: const TextStyle(
-                        color: Color(0xFF090A0B),
-                        fontSize: 9,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   // --------------------------------------------------
   // EMPTY STATE
   // --------------------------------------------------
@@ -494,6 +371,152 @@ class _ChatsScreenState extends State<ChatsScreen> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChatTile(Map<String, dynamic> chat) {
+    final unread = (chat['unread'] as num?)?.toInt() ?? 0;
+
+    final name = chat['name']?.toString() ?? 'ROAM Student';
+    final initials = chat['initials']?.toString() ?? 'R';
+    final avatarUrl = chat['avatarUrl']?.toString();
+
+    final colorIndex = name.hashCode.abs() % _avatarColors.length;
+    final avatarColor = _avatarColors[colorIndex];
+
+    final message = chat['message']?.toString() ?? 'Start a conversation';
+    final time = _formatChatTime(chat['time']);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(19),
+      onTap: () async {
+        try {
+          String conversationId;
+
+          if (chat['conversationId'] == null) {
+            conversationId = await _chatService.createConversation(
+              chat['otherUserId'] as String,
+            );
+          } else {
+            conversationId = chat['conversationId'] as String;
+          }
+
+          if (!mounted) return;
+
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ChatDetailScreen(
+                name: name,
+                initials: initials,
+                avatarColor: avatarColor,
+                conversationId: conversationId,
+              ),
+            ),
+          );
+
+          if (mounted) {
+            _loadChats();
+          }
+        } catch (e) {
+          if (!mounted) return;
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not open chat: $e')),
+          );
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 13,
+        ),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.035),
+          borderRadius: BorderRadius.circular(19),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.055),
+          ),
+        ),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 25,
+              backgroundColor: avatarColor,
+              backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
+                  ? NetworkImage(avatarUrl)
+                  : null,
+              child: avatarUrl == null || avatarUrl.isEmpty
+                  ? Text(
+                      initials,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    style: const TextStyle(
+                      color: Color(0xFFF2F2F2),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    message,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: unread > 0
+                          ? const Color(0xFFDADADA)
+                          : const Color(0xFF858A8F),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  time,
+                  style: const TextStyle(
+                    color: Color(0xFF858A8F),
+                    fontSize: 10,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                if (unread > 0)
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF8FCB79),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '$unread',
+                      style: const TextStyle(
+                        color: Color(0xFF090A0B),
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );
